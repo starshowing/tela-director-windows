@@ -87,19 +87,23 @@ jobs:
       - name: 验证导出符号
         shell: pwsh
         run: |
-          $dll = "tela-src\build\bin\tela.dll"
-          if (-not (Test-Path $dll)) { throw "tela.dll 未生成" }
-          $exports = & dumpbin /exports $dll 2>$null | Out-String
+          $dll = Get-ChildItem -Recurse -Filter "tela.dll" -Path tela-src\build | Select-Object -First 1
+          if (-not $dll) { throw "tela.dll 未生成" }
+          Write-Host "找到: $($dll.FullName)"
+          $exports = & dumpbin /exports $dll.FullName 2>$null | Out-String
           if ($exports -notmatch "tela_director_get_handoff") { throw "缺少 tela_director_get_handoff 导出!" }
           if ($exports -notmatch "tela_open") { throw "缺少 tela_open 导出!" }
           Write-Host "符号验证通过: tela_director_get_handoff + tela_open 均存在"
+          $dll.FullName | Out-File -FilePath tela_dll_path.txt -Encoding utf8
 
       - name: 打包 DLL + 运行时依赖
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "tela-src\build\bin\tela.dll" "dist\tela.dll"
-          Copy-Item "tela-src\build\bin\tela_w4a4.dll" "dist\tela_w4a4.dll" -ErrorAction SilentlyContinue
+          $dllPath = (Get-Content tela_dll_path.txt -Raw).Trim()
+          Copy-Item $dllPath "dist\tela.dll"
+          $w4a4 = Get-ChildItem -Recurse -Filter "tela_w4a4.dll" -Path tela-src\build | Select-Object -First 1
+          if ($w4a4) { Copy-Item $w4a4.FullName "dist\tela_w4a4.dll" }
           # 附带 cudart DLL (静态链接则不需要, 保险起见带上)
           $cudart = "$env:CUDA_PATH\$env:CUDA_DLL_SUBDIR\cudart64_$env:CUDA_MAJOR.dll"
           if (Test-Path $cudart) { Copy-Item $cudart "dist\" }
