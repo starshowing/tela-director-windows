@@ -1,0 +1,170 @@
+name: Build tela.dll (Windows) + Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      cuda_tag:
+        description: "CUDA 变体: cu134 (驱动R580+/CUDA13) 或 cu128 (驱动R570+/CUDA12.8)"
+        type: choice
+        default: cu134
+        options: [cu134, cu128]
+      arches:
+        description: "CUDA 架构列表 (5070 Ti = sm_120)"
+        type: string
+        default: "120"
+
+permissions:
+  contents: write
+
+env:
+  TELA_REF: v0.6.3
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Checkout 本仓库 (含移植 patch)
+        uses: actions/checkout@v4
+
+      - name: 克隆上游 tela ${{ env.TELA_REF }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$TELA_REF" https://github.com/sfumato-ai/tela.git tela-src
+          cd tela-src
+          git apply "$GITHUB_WORKSPACE/tela-v063-director.patch"
+          echo "patch 应用成功"
+
+      - name: 安装 CUDA Toolkit
+        shell: pwsh
+        run: |
+          $cudaTag = "${{ github.event.inputs.cuda_tag }}"
+          if (-not $cudaTag) { $cudaTag = "cu134" }
+          if ($cudaTag -eq "cu134") {
+            $url = "https://developer.download.nvidia.com/compute/cuda/13.4.3/network_installers/cuda_13.4.3_windows_x86_64_network.exe"
+            $args = "-s nvcc_13.4 crt_13.4 nvvm_13.4 cudart_13.4 cublas_13.4 cublas_dev_13.4 nvml_dev_13.4"
+            $ver = "13.4"; $major = "13"; $dllSubdir = "bin\x64"
+          } else {
+            $url = "https://developer.download.nvidia.com/compute/cuda/12.8.1/network_installers/cuda_12.8.1_windows_network.exe"
+            $args = "-s nvcc_12.8 cudart_12.8 cublas_12.8 cublas_dev_12.8 nvml_dev_12.8"
+            $ver = "12.8"; $major = "12"; $dllSubdir = "bin"
+          }
+          $installer = "$env:RUNNER_TEMP\cuda_windows.exe"
+          curl.exe -fsSL $url -o $installer
+          $p = Start-Process -FilePath $installer -ArgumentList $args -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "CUDA installer failed: $($p.ExitCode)" }
+          $cudaPath = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v$ver"
+          if (-not (Test-Path "$cudaPath\bin\nvcc.exe")) { throw "nvcc.exe missing" }
+          echo "CUDA_PATH=$cudaPath" >> $env:GITHUB_ENV
+          echo "CUDA_MAJOR=$major" >> $env:GITHUB_ENV
+          echo "CUDA_DLL_SUBDIR=$dllSubdir" >> $env:GITHUB_ENV
+          echo "CUDA_TAG=$cudaTag" >> $env:GITHUB_ENV
+
+      - name: 配置 + 编译 (MSVC + Ninja)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd tela-src
+          ARCHES="${{ github.event.inputs.arches }}"
+          if [ -z "$ARCHES" ]; then ARCHES="120"; fi
+          cmake -S native -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CUDA_ARCHITECTURES="$ARCHES" \
+            -DCMAKE_C_COMPILER=cl \
+            -DCMAKE_CXX_COMPILER=cl \
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded \
+            -DTELA_WARNINGS_AS_ERRORS=OFF \
+            -DTELA_TESTS=OFF
+          cmake --build build --parallel 4 --target tela tela_w4a4
+
+      - name: 验证导出符号
+        shell: pwsh
+        run: |
+          $dll = "tela-src\build\bin\tela.dll"
+          if (-not (Test-Path $dll)) { throw "tela.dll 未生成" }
+          $exports = & dumpbin /exports $dll 2>$null | Out-String
+          if ($exports -notmatch "tela_director_get_handoff") { throw "缺少 tela_director_get_handoff 导出!" }
+          if ($exports -notmatch "tela_open") { throw "缺少 tela_open 导出!" }
+          Write-Host "符号验证通过: tela_director_get_handoff + tela_open 均存在"
+
+      - name: 打包 DLL + 运行时依赖
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "tela-src\build\bin\tela.dll" "dist\tela.dll"
+          Copy-Item "tela-src\build\bin\tela_w4a4.dll" "dist\tela_w4a4.dll" -ErrorAction SilentlyContinue
+          # 附带 cudart DLL (静态链接则不需要, 保险起见带上)
+          $cudart = "$env:CUDA_PATH\$env:CUDA_DLL_SUBDIR\cudart64_$env:CUDA_MAJOR.dll"
+          if (Test-Path $cudart) { Copy-Item $cudart "dist\" }
+          # SHA256
+          Get-ChildItem dist\*.dll | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          } | Set-Content dist\SHA256SUMS.txt
+          Compress-Archive -Path dist\* -DestinationPath "dist\tela-director-windows-x86_64-$env:CUDA_TAG.zip" -Force
+
+      - name: 上传构建产物 (Actions artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: tela-director-windows
+          path: dist/*
+
+      - name: 发布 GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          body: |
+            ### tela.dll (TimelineDirector handoff 移植版)
+            - 基线: sfumato-ai/tela ${{ env.TELA_REF }}
+            - Patch: tela-v063-director.patch (director handoff + dynamic prefix mask)
+            - CUDA: ${{ github.event.inputs.cuda_tag }} / 架构: ${{ github.event.inputs.arches }}
+            - 部署: 解压到 ComfyUI/custom_nodes/ComfyUI-MiniMaxH3-TimelineDirector/tela_runtime/director/
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: 克隆 + 打 patch
+        run: |
+          git clone --depth 1 --branch "$TELA_REF" https://github.com/sfumato-ai/tela.git tela-src
+          cd tela-src && git apply "$GITHUB_WORKSPACE/tela-v063-director.patch"
+      - name: 安装工具链
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build cmake g++-13
+          wget -q https://developer.download.nvidia.com/compute/cuda/12.8.1/local_installers/cuda_12.8.1_570.124.06_linux_run.sh
+          sudo sh cuda_12.8.1_570.124.06_linux_run.sh --silent --toolkit --override
+      - name: 编译
+        run: |
+          cd tela-src
+          cmake -S native -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CUDA_ARCHITECTURES="86;89;120" \
+            -DCMAKE_CXX_COMPILER=g++-13 \
+            -DCMAKE_CUDA_HOST_COMPILER=g++-13 \
+            -DTELA_WARNINGS_AS_ERRORS=OFF -DTELA_TESTS=OFF
+          cmake --build build --parallel 4 --target tela
+      - name: 打包
+        run: |
+          mkdir -p dist
+          cp tela-src/build/libtela.so dist/libtela.so
+          cp tela-src/build/libtela_w4a4.so dist/ 2>/dev/null || true
+          cd dist && sha256sum *.so > SHA256SUMS.txt
+          tar czf tela-director-linux-x86_64.tar.gz *
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tela-director-linux
+          path: dist/*
+      - name: 发布 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
