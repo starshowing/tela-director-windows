@@ -142,7 +142,11 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ninja-build g++-13 curl ca-certificates gnupg
+          sudo apt-get install -y -qq software-properties-common
+          sudo add-apt-repository -y -n ppa:ubuntu-toolchain-r/test
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build g++-13 gcc-13 curl ca-certificates gnupg
+          g++-13 --version
           # CMake 3.28+ (apt 默认 3.22 太旧, 装 Kitware 官方仓库)
           curl -fsSL https://apt.kitware.com/keys/kitware-archive-latest.asc | sudo gpg --dearmor -o /usr/share/keyrings/kitware-archive-keyring.gpg
           echo "deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ jammy main" | sudo tee /etc/apt/sources.list.d/kitware.list >/dev/null
