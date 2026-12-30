@@ -148,10 +148,11 @@ jobs:
           echo "deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ jammy main" | sudo tee /etc/apt/sources.list.d/kitware.list >/dev/null
           sudo apt-get update -qq && sudo apt-get install -y -qq cmake
           cmake --version
-          # CUDA 12.8 toolkit (apt 方式, 比 run.sh 静默安装可靠)
+          # CUDA 12.8 toolkit (apt 方式; keyring 装好后必须再 update 一次才能看到 cuda 仓库)
           curl -fsSL https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb -o /tmp/cuda-keyring.deb
           sudo dpkg -i /tmp/cuda-keyring.deb
-          sudo apt-get install -y -qq cuda-toolkit-12-8
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cuda-toolkit-12-8 || sudo apt-get install -y -qq cuda-12-8
           export PATH=/usr/local/cuda-12.8/bin:$PATH
           nvcc --version
       - name: 编译
