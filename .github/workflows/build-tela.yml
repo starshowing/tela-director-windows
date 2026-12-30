@@ -64,6 +64,9 @@ jobs:
           echo "CUDA_DLL_SUBDIR=$dllSubdir" >> $env:GITHUB_ENV
           echo "CUDA_TAG=$cudaTag" >> $env:GITHUB_ENV
 
+      - name: Setup MSVC 2022 environment
+        uses: ilammy/msvc-dev-cmd@v1
+
       - name: 配置 + 编译 (MSVC + Ninja)
         shell: bash
         run: |
@@ -137,13 +140,24 @@ jobs:
           cd tela-src && git apply "$GITHUB_WORKSPACE/tela-v063-director.patch"
       - name: 安装工具链
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ninja-build cmake g++-13
-          wget -q https://developer.download.nvidia.com/compute/cuda/12.8.1/local_installers/cuda_12.8.1_570.124.06_linux_run.sh
-          sudo sh cuda_12.8.1_570.124.06_linux_run.sh --silent --toolkit --override
+          sudo apt-get install -y -qq ninja-build g++-13 curl ca-certificates gnupg
+          # CMake 3.28+ (apt 默认 3.22 太旧, 装 Kitware 官方仓库)
+          curl -fsSL https://apt.kitware.com/keys/kitware-archive-latest.asc | sudo gpg --dearmor -o /usr/share/keyrings/kitware-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ jammy main" | sudo tee /etc/apt/sources.list.d/kitware.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq cmake
+          cmake --version
+          # CUDA 12.8 toolkit (apt 方式, 比 run.sh 静默安装可靠)
+          curl -fsSL https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb -o /tmp/cuda-keyring.deb
+          sudo dpkg -i /tmp/cuda-keyring.deb
+          sudo apt-get install -y -qq cuda-toolkit-12-8
+          export PATH=/usr/local/cuda-12.8/bin:$PATH
+          nvcc --version
       - name: 编译
         run: |
           cd tela-src
+          export PATH=/usr/local/cuda-12.8/bin:$PATH
           cmake -S native -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CUDA_ARCHITECTURES="86;89;120" \
