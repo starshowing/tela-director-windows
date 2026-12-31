@@ -173,12 +173,17 @@ jobs:
             -DCMAKE_CXX_COMPILER=g++-13 \
             -DCMAKE_CUDA_HOST_COMPILER=g++-13 \
             -DTELA_WARNINGS_AS_ERRORS=OFF -DTELA_TESTS=OFF
-          cmake --build build --parallel 4 --target tela
+          # 注意: --target tela 在 Ninja 下会匹配到 tela-cli 可执行文件而非共享库,
+          # 改为全量构建确保 libtela.so 生成
+          cmake --build build --parallel 4
       - name: 打包
         run: |
           mkdir -p dist
-          cp tela-src/build/libtela.so dist/libtela.so
-          cp tela-src/build/libtela_w4a4.so dist/ 2>/dev/null || true
+          SO=$(find tela-src/build -name "libtela.so" -type f | head -1)
+          if [ -z "$SO" ]; then echo "libtela.so 未找到"; find tela-src/build -name "*.so" | head -5; exit 1; fi
+          cp "$SO" dist/libtela.so
+          W4A4=$(find tela-src/build -name "libtela_w4a4.so" -type f | head -1)
+          [ -n "$W4A4" ] && cp "$W4A4" dist/ || true
           cd dist && sha256sum *.so > SHA256SUMS.txt
           tar czf tela-director-linux-x86_64.tar.gz *
       - uses: actions/upload-artifact@v4
