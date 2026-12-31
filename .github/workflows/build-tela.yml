@@ -14,7 +14,7 @@ on:
       arches:
         description: "CUDA 架构列表 (5070 Ti = sm_120)"
         type: string
-        default: "120"
+        default: "86;89;120"
 
 permissions:
   contents: write
@@ -73,7 +73,7 @@ jobs:
           set -euo pipefail
           cd tela-src
           ARCHES="${{ github.event.inputs.arches }}"
-          if [ -z "$ARCHES" ]; then ARCHES="120"; fi
+          if [ -z "$ARCHES" ]; then ARCHES="86;89;120"; fi
           cmake -S native -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CUDA_ARCHITECTURES="$ARCHES" \
